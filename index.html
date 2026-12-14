@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare documents</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
+<!-- File readers (Word, PDF) and exporters (Word, PDF) -->
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<style>
+  :root {
+    --bg:#f7f8fa; --surface:#fff; --ink:#14161a; --muted:#6b7280; --line:#e5e7eb;
+    --add-bg:#dcfce7; --add-ink:#14532d; --del-bg:#fee2e2; --del-ink:#7f1d1d; --err:#b91c1c;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#0e1013; --surface:#16191e; --ink:#f1f3f5; --muted:#9aa1ac; --line:#262a31;
+      --add-bg:#12301f; --add-ink:#86efac; --del-bg:#3a1618; --del-ink:#fca5a5; --err:#fca5a5;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin:0; background:var(--bg); color:var(--ink); line-height:1.6;
+         font-family:Geist,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:1080px; margin:0 auto; padding:clamp(32px,8vw,72px) clamp(16px,4vw,24px) 96px; }
+  h1 { font-size:clamp(1.6rem,5vw,2rem); font-weight:600; letter-spacing:-.02em; margin:0 0 8px; }
+  h2 { font-size:1.1rem; font-weight:600; margin:40px 0 16px; }
+  .sub { color:var(--muted); margin:0 0 32px; }
+  .small-note { font-size:.82rem; color:var(--muted); }
+  .note { color:var(--err); font-size:.875rem; margin:0 0 16px; }
+
+  /* Two equal columns that become one column when there is no room (no breakpoint needed). */
+  .grid2 { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); }
+
+  /* ----- Buttons ----- */
+  button { font:inherit; cursor:pointer; }
+  button:focus-visible, textarea:focus-visible, .diff:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
+  .btn { padding:11px 26px; border-radius:999px; font-weight:500; border:1px solid var(--ink);
+         background:var(--ink); color:var(--bg); transition:opacity .15s; }
+  .btn.ghost { background:transparent; color:var(--ink); border-color:var(--line); padding:8px 16px; font-size:.9rem; }
+  .btn.ghost:hover:not(:disabled) { border-color:var(--ink); opacity:1; }
+  .btn:hover:not(:disabled) { opacity:.85; }
+  .btn:disabled { opacity:.35; cursor:not-allowed; }
+  .seg { display:inline-flex; flex-wrap:wrap; gap:2px; padding:3px; border:1px solid var(--line); border-radius:999px; }
+  .seg button { border:0; background:transparent; color:var(--muted); padding:6px 14px; border-radius:999px; font-size:.85rem; }
+  .seg button[aria-pressed=true] { background:var(--ink); color:var(--bg); }
+  .actions { margin:24px 0; }
+
+  /* ----- Input cards ----- */
+  .doc { display:flex; flex-direction:column; gap:10px; }
+  .doc-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }
+  .role { font-weight:600; }
+  .drop { display:flex; align-items:center; justify-content:center; text-align:center; position:relative; cursor:pointer;
+          min-height:170px; padding:16px; border:1.5px dashed var(--line); border-radius:16px;
+          background:var(--surface); transition:border-color .15s; }
+  .drop:hover, .drop.over, .drop:focus-within { border-color:var(--ink); }
+  .drop.filled { border-style:solid; }
+  .drop input { position:absolute; width:1px; height:1px; opacity:0; }
+  .status { display:flex; flex-direction:column; gap:2px; max-width:100%; }
+  .status .hint { color:var(--muted); font-size:.875rem; }
+  .status .name { font-weight:500; overflow-wrap:anywhere; }
+  .status .error { color:var(--err); font-size:.875rem; }
+  textarea { width:100%; height:170px; min-height:120px; resize:vertical; padding:14px; font:inherit; font-size:.95rem;
+             border:1px solid var(--line); border-radius:16px; background:var(--surface); color:var(--ink); }
+
+  /* ----- Progress (indeterminate: we cannot know how long a diff takes) ----- */
+  .progress { height:5px; background:var(--line); border-radius:9px; overflow:hidden; margin:8px 0 24px; }
+  .progress span { display:block; height:100%; width:40%; background:var(--ink); animation:slide 1.1s ease-in-out infinite; }
+  @keyframes slide { from { margin-left:-40%; } to { margin-left:100%; } }
+  @media (prefers-reduced-motion: reduce) { .progress span { animation:none; width:100%; opacity:.4; } }
+
+  /* ----- Result ----- */
+  .result { background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:clamp(16px,4vw,28px); }
+  .result-head { display:flex; flex-wrap:wrap; gap:12px 16px; align-items:center; justify-content:space-between; margin-bottom:16px; }
+  .stats { display:flex; flex-wrap:wrap; gap:4px 24px; color:var(--muted); font-size:.9rem; }
+  .stats strong { color:var(--ink); font-weight:600; }
+  .result-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .menu { position:relative; }
+  .menu > button { display:inline-flex; align-items:center; gap:8px; }
+  .menu svg { transition:transform .15s; }
+  .menu > button[aria-expanded=true] svg { transform:rotate(180deg); }
+  .menu-list { position:absolute; right:0; top:calc(100% + 6px); z-index:20; min-width:150px; padding:4px;
+               border-radius:14px; background:var(--surface); border:1px solid var(--line); box-shadow:0 10px 30px #0002; }
+  .menu-item { display:block; width:100%; text-align:left; padding:10px 14px; border:0; border-radius:10px;
+               background:transparent; color:var(--ink); font-size:.9rem; }
+  .menu-item:hover, .menu-item:focus-visible { background:var(--bg); }
+
+  /* The navigation bar stays visible while you scroll through the changes. */
+  .nav-row { position:sticky; top:8px; z-index:10; display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center;
+             justify-content:space-between; margin:14px 0; padding:8px; background:var(--surface);
+             border:1px solid var(--line); border-radius:16px; }
+  .nav { display:flex; align-items:center; gap:8px; margin-left:auto; }
+  #navCount { min-width:64px; text-align:center; font-size:.85rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+
+  .diff { white-space:pre-wrap; overflow-wrap:anywhere; font-size:1rem; line-height:1.8;
+          max-height:min(650px,70vh); overflow:auto; border-top:1px solid var(--line); padding-top:16px; }
+  .diff .add { background:var(--add-bg); color:var(--add-ink); border-radius:3px; }
+  .diff .del { background:var(--del-bg); color:var(--del-ink); border-radius:3px; text-decoration:line-through; }
+  .diff .current { outline:2px solid var(--ink); outline-offset:2px; }
+
+  .preview { background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:clamp(16px,4vw,24px); min-width:0; }
+  .preview h3 { font-size:.95rem; font-weight:600; margin:0; }
+  .preview .file { color:var(--muted); font-size:.85rem; margin-bottom:14px; overflow-wrap:anywhere; }
+  .preview .body { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.9rem; max-height:min(360px,60vh); overflow:auto; }
+
+  @media (max-width:560px) {
+    .actions .btn { width:100%; }
+    .btn.ghost, .seg button, .menu-item { min-height:40px; }   /* comfortable touch targets */
+    .nav { width:100%; justify-content:space-between; }
+    .result-actions { width:100%; }
+    .result-actions > * { flex:1; }
+    .menu > button { width:100%; justify-content:center; }
+    .menu-list { left:0; right:0; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Compare documents</h1>
+  <p class="sub">Upload or paste two versions, then compare them word-by-word or paragraph-by-paragraph.</p>
+
+  <div class="grid2" id="inputs"></div>
+  <div class="actions"><button class="btn" id="compareBtn" disabled>Compare</button></div>
+  <div id="progressWrap" hidden>
+    <div class="small-note" id="progressText">Comparing…</div>
+    <div class="progress"><span></span></div>
+  </div>
+  <p class="note" id="error" hidden></p>
+
+  <div id="output" hidden>
+    <section class="result">
+      <div class="result-head">
+        <div class="stats" id="stats" aria-live="polite"></div>
+        <div class="result-actions">
+          <div class="menu" id="downloadMenu">
+            <button class="btn ghost" id="downloadBtn" aria-haspopup="menu" aria-expanded="false">
+              <span id="downloadLabel">Download</span>
+              <svg width="10" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg>
+            </button>
+            <div class="menu-list" id="downloadList" role="menu" hidden>
+              <button class="menu-item" role="menuitem" data-format="pdf">PDF</button>
+              <button class="menu-item" role="menuitem" data-format="docx">DOCX</button>
+              <button class="menu-item" role="menuitem" data-format="txt">TXT</button>
+            </div>
+          </div>
+          <button class="btn ghost" id="resetBtn">New comparison</button>
+        </div>
+      </div>
+      <p class="note" id="note" hidden></p>
+
+      <div class="seg" id="modeTabs" role="group" aria-label="Comparison mode">
+        <button data-mode="word" aria-pressed="true">Word-by-word</button>
+        <button data-mode="paragraph" aria-pressed="false">Paragraph-by-paragraph</button>
+      </div>
+
+      <div class="nav-row">
+        <div class="seg" id="filterTabs" role="group" aria-label="Which changes to jump between">
+          <button data-filter="all" aria-pressed="true">All</button>
+          <button data-filter="add" aria-pressed="false">Additions</button>
+          <button data-filter="del" aria-pressed="false">Deletions</button>
+        </div>
+        <div class="nav">
+          <button class="btn ghost" id="prevBtn">↑ Previous</button>
+          <span id="navCount" aria-live="polite">0 of 0</span>
+          <button class="btn ghost" id="nextBtn">Next ↓</button>
+        </div>
+      </div>
+
+      <div class="diff" id="diff" tabindex="0"></div>
+    </section>
+
+    <h2>Previews</h2>
+    <div class="grid2">
+      <div class="preview"><h3>Document A</h3><div class="file" id="nameA"></div><div class="body" id="previewA"></div></div>
+      <div class="preview"><h3>Document B</h3><div class="file" id="nameB"></div><div class="body" id="previewB"></div></div>
+    </div>
+  </div>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+
+/* ===================================================================
+   1. Helpers. countWords and normalize are also copied into the worker.
+   =================================================================== */
+
+// Counts words in any language (Intl.Segmenter knows where words start and end, even in Hindi).
+function countWords(text) {
+  const seg = countWords.seg ??= (Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null);
+  if (!seg) return (text.match(/\S+/g) || []).length;
+  let n = 0;
+  for (const s of seg.segment(text)) if (s.isWordLike) n++;
+  return n;
+}
+
+// Makes spacing identical before comparing, so a PDF's line wraps or double spaces never count as changes.
+// Blank lines still separate paragraphs. Everything else becomes single spaces.
+function normalize(text) {
+  return text.replace(/\r\n?/g, '\n')
+    .split(/\n[ \t]*\n\s*/)
+    .map(p => p.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/* ===================================================================
+   2. Reading files
+   =================================================================== */
+if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc =
+  'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+
+async function extractText(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (ext === 'txt') return file.text();
+  const buffer = await file.arrayBuffer();
+  if (ext === 'docx') {
+    if (!window.mammoth) throw new Error('The Word reader did not load. Check your connection and refresh.');
+    return (await mammoth.extractRawText({ arrayBuffer: buffer })).value || '';
+  }
+  if (ext === 'pdf') {
+    if (!window.pdfjsLib) throw new Error('The PDF reader did not load. Check your connection and refresh.');
+    const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+    const pages = [];
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const page = await pdf.getPage(n);
+      const content = await page.getTextContent();
+      pages.push(content.items.map(it => it.str + (it.hasEOL ? '\n' : ' ')).join('').trimEnd());
+      page.cleanup();
+    }
+    return pages.join('\n\n');
+  }
+  throw new Error('Unsupported file. Use .docx, .pdf or .txt.');
+}
+
+/* ===================================================================
+   3. State and the two input cards (upload OR paste)
+   =================================================================== */
+const newDoc = () => ({ src: 'upload', fileText: '', fileName: '', pasteText: '' });
+const state = { A: newDoc(), B: newDoc(), results: null, mode: 'word', filter: 'all', nav: -1, worker: null, job: 0 };
+
+// The text and name that currently count for a document: the uploaded file or the pasted text.
+const docText = s => state[s].src === 'upload' ? state[s].fileText : state[s].pasteText;
+const docName = s => state[s].src === 'upload' ? state[s].fileName : 'Pasted text';
+const compareBtn = $('compareBtn');
+const el = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; e.textContent = text; return e; };
+
+$('inputs').innerHTML = ['A', 'B'].map(s => `
+  <div class="doc">
+    <div class="doc-head">
+      <span class="role">Document ${s}</span>
+      <div class="seg" data-slot="${s}">
+        <button data-src="upload" aria-pressed="true">Upload</button>
+        <button data-src="paste" aria-pressed="false">Paste text</button>
+      </div>
+    </div>
+    <label class="drop" id="drop${s}"><input type="file" id="file${s}" accept=".docx,.pdf,.txt"><div class="status"></div></label>
+    <div id="pasteWrap${s}" hidden>
+      <textarea id="paste${s}" placeholder="Paste Document ${s} text here" aria-label="Document ${s} text"></textarea>
+      <div class="small-note" id="pasteInfo${s}">0 words</div>
+    </div>
+  </div>`).join('');
+
+function setStatus(slot, ...nodes) { $('drop' + slot).querySelector('.status').replaceChildren(...nodes); }
+function showEmpty(slot) { $('drop' + slot).classList.remove('filled'); setStatus(slot, el('span', 'hint', 'Drop a file here or click to browse')); }
+
+// Anything that changes a document makes the old result out of date, so we clear it.
+function invalidate() {
+  if (state.worker) { state.worker.terminate(); state.worker = null; }
+  state.job++; state.results = null;
+  $('output').hidden = true; $('progressWrap').hidden = true; $('error').hidden = true;
+}
+function documentChanged() {
+  invalidate();
+  compareBtn.disabled = !(docText('A').trim() && docText('B').trim());
+}
+
+async function handleFile(slot, file) {
+  const st = state[slot], box = $('drop' + slot);
+  st.fileText = ''; st.fileName = ''; box.classList.remove('filled');
+  documentChanged();
+  setStatus(slot, el('span', 'hint', 'Reading file…'));
+  try {
+    const text = await extractText(file);
+    if (!text.trim()) throw new Error('No text found. Scanned PDFs without a text layer are not supported.');
+    st.fileText = text; st.fileName = file.name; box.classList.add('filled');
+    setStatus(slot, el('span', 'name', file.name), el('span', 'hint', countWords(text).toLocaleString() + ' words'));
+  } catch (err) {
+    setStatus(slot, el('span', 'error', err.message || 'Could not read this file.'));
+  }
+  documentChanged();
+}
+
+function setSource(slot, src) {
+  state[slot].src = src;
+  document.querySelectorAll(`[data-slot="${slot}"] button`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.src === src)));
+  $('drop' + slot).hidden = src !== 'upload';
+  $('pasteWrap' + slot).hidden = src !== 'paste';
+  documentChanged();
+}
+
+['A', 'B'].forEach(slot => {
+  const box = $('drop' + slot), input = $('file' + slot), area = $('paste' + slot);
+  showEmpty(slot);
+  document.querySelectorAll(`[data-slot="${slot}"] button`).forEach(b => b.addEventListener('click', () => setSource(slot, b.dataset.src)));
+  input.addEventListener('change', () => { if (input.files[0]) handleFile(slot, input.files[0]); input.value = ''; });
+  box.addEventListener('dragover', e => { e.preventDefault(); box.classList.add('over'); });
+  box.addEventListener('dragleave', () => box.classList.remove('over'));
+  box.addEventListener('drop', e => { e.preventDefault(); box.classList.remove('over'); if (e.dataTransfer.files[0]) handleFile(slot, e.dataTransfer.files[0]); });
+
+  let timer;   // wait until typing or pasting pauses, so big pastes do not lag
+  area.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      state[slot].pasteText = area.value;
+      $('pasteInfo' + slot).textContent = countWords(area.value).toLocaleString() + ' words';
+      documentChanged();
+    }, 200);
+  });
+});
+
+/* ===================================================================
+   4. The diff runs in a background worker (jsdiff, Myers algorithm)
+   =================================================================== */
+const workerSource = `importScripts('https://cdn.jsdelivr.net/npm/diff@5.2.0/dist/diff.min.js');
+${countWords}
+${normalize}
+` + String.raw`
+function compact(changes, textOf) {              // merge neighbours of the same type
+  const out = [];
+  for (const c of changes) {
+    const type = c.added ? 'add' : c.removed ? 'del' : 'same', text = textOf(c);
+    if (!text) continue;
+    const last = out[out.length - 1];
+    if (last && last.type === type) last.text += text; else out.push({ type, text });
+  }
+  return out;
+}
+function tally(parts) {
+  let added = 0, removed = 0;
+  for (const p of parts) {
+    if (p.type === 'same') continue;
+    if (p.type === 'add') added += countWords(p.text); else removed += countWords(p.text);
+  }
+  return { added, removed };
+}
+self.onmessage = e => {
+  const { a, b, job } = e.data;
+  try {
+    const na = normalize(a), nb = normalize(b);
+    self.postMessage({ job, stage: 'word' });
+    const word = compact(Diff.diffWordsWithSpace(na, nb), c => c.value);
+    self.postMessage({ job, stage: 'paragraph' });
+    // Paragraph mode compares whole paragraphs (arrays of strings), not text.
+    const para = compact(Diff.diffArrays(na.split("\n\n"), nb.split("\n\n")), c => c.value.join("\n\n") + "\n\n");
+    self.postMessage({ job, stage: 'done', results: { word: { parts: word, ...tally(word) }, paragraph: { parts: para, ...tally(para) } } });
+  } catch (err) { self.postMessage({ job, stage: 'error', message: String(err && err.message || err) }); }
+};`;
+
+function setBusy(busy) {
+  compareBtn.disabled = busy || !(docText('A').trim() && docText('B').trim());
+  $('progressWrap').hidden = !busy;
+}
+function showError(message) { $('error').textContent = message; $('error').hidden = false; }
+
+compareBtn.addEventListener('click', () => {
+  const a = docText('A'), b = docText('B');
+  if (!a.trim() || !b.trim()) return;
+  invalidate();
+  const job = state.job, names = { nameA: docName('A'), nameB: docName('B') };   // remember what was compared
+  setBusy(true); $('progressText').textContent = 'Comparing…';
+
+  const url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+  const worker = state.worker = new Worker(url);
+  URL.revokeObjectURL(url);
+  const stop = () => { worker.terminate(); if (state.worker === worker) state.worker = null; };
+
+  worker.onmessage = e => {
+    const msg = e.data;
+    if (msg.job !== state.job) return;                       // an older comparison, ignore
+    if (msg.stage === 'error') { setBusy(false); showError('Comparison failed: ' + msg.message); stop(); return; }
+    if (msg.stage === 'word') $('progressText').textContent = 'Comparing word-by-word…';
+    if (msg.stage === 'paragraph') $('progressText').textContent = 'Comparing paragraph-by-paragraph…';
+    if (msg.stage === 'done') {
+      state.results = { ...msg.results, ...names, created: new Date().toLocaleString() };
+      setBusy(false); stop();
+      renderPreviews(); renderMode(state.mode);
+      $('output').hidden = false;
+      $('output').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+  worker.onerror = () => { setBusy(false); showError('The comparison could not run. Check that the jsdiff CDN is reachable, then refresh.'); stop(); };
+  worker.postMessage({ a, b, job });
+});
+
+/* ===================================================================
+   5. Showing the result, and jumping between changes
+   =================================================================== */
+function renderMode(mode) {
+  state.mode = mode;
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  const res = state.results[mode], frag = document.createDocumentFragment();
+  for (const p of res.parts) {                                 // one <span> per part, so the page stays light
+    const span = document.createElement('span');
+    span.textContent = p.text;
+    if (p.type !== 'same') span.className = p.type;
+    frag.appendChild(span);
+  }
+  $('diff').replaceChildren(frag);
+
+  const stats = $('stats');
+  stats.replaceChildren();
+  if (!res.added && !res.removed) stats.textContent = 'No differences found.';
+  else for (const [n, label] of [[res.added, 'words added'], [res.removed, 'words removed']]) {
+    const s = document.createElement('span'), b = document.createElement('strong');
+    b.textContent = n.toLocaleString(); s.append(b, ' ' + label); stats.appendChild(s);
+  }
+  state.nav = -1; $('diff').scrollTop = 0; updateNav();
+}
+
+function renderPreviews() {
+  for (const s of ['A', 'B']) {
+    $('name' + s).textContent = state.results['name' + s];
+    $('preview' + s).textContent = docText(s).trim();          // the full text, no limit
+  }
+}
+
+const changeList = () => [...$('diff').querySelectorAll(state.filter === 'all' ? '.add, .del' : '.' + state.filter)];
+
+function updateNav() {
+  const n = changeList().length;
+  $('navCount').textContent = (state.nav + 1) + ' of ' + n;
+  $('prevBtn').disabled = $('nextBtn').disabled = n === 0;
+}
+
+function go(step) {                                            // step: +1 next, -1 previous (wraps around)
+  const list = changeList();
+  if (!list.length) return;
+  $('diff').querySelector('.current')?.classList.remove('current');
+  state.nav = state.nav < 0 ? (step > 0 ? 0 : list.length - 1) : (state.nav + step + list.length) % list.length;
+  const target = list[state.nav];
+  target.classList.add('current');
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  updateNav();
+}
+
+$('nextBtn').addEventListener('click', () => go(1));
+$('prevBtn').addEventListener('click', () => go(-1));
+document.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
+  state.filter = b.dataset.filter;
+  document.querySelectorAll('[data-filter]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  $('diff').querySelector('.current')?.classList.remove('current');
+  state.nav = -1; go(1);                                       // jump straight to the first addition / deletion
+}));
+document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => state.results && renderMode(b.dataset.mode)));
+
+/* ===================================================================
+   6. Downloads (PDF, DOCX, TXT) of the comparison currently on screen
+   =================================================================== */
+function currentReport() {
+  const r = state.results && state.results[state.mode];
+  return r && { ...r, nameA: state.results.nameA, nameB: state.results.nameB, created: state.results.created, mode: state.mode };
+}
+function reportMeta(r) {
+  return {
+    title: 'Document Comparison Report', generated: 'Generated: ' + r.created,
+    a: 'Document A: ' + r.nameA, b: 'Document B: ' + r.nameB,
+    mode: 'Comparison: ' + (r.mode === 'word' ? 'Word-by-word' : 'Paragraph-by-paragraph'),
+    summary: r.added.toLocaleString() + ' words added, ' + r.removed.toLocaleString() + ' words removed'
+  };
+}
+function fileName(r, ext) {
+  const safe = n => n.replace(/\.[^.]+$/, '').replace(/[^\w-]+/g, '_').slice(0, 60);
+  return 'comparison_' + safe(r.nameA) + '_vs_' + safe(r.nameB) + '_' + r.mode + '.' + ext;
+}
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob), link = document.createElement('a');
+  link.href = url; link.download = filename;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+// TXT has no colours, so changes are marked with symbols. Spaces stay OUTSIDE the marks.
+function mark(text, open, close) {
+  const core = text.trim();
+  if (!core) return text;
+  const lead = text.slice(0, text.indexOf(core));
+  return lead + open + core + close + text.slice(lead.length + core.length);
+}
+function makeTxt(r) {
+  const m = reportMeta(r);
+  const body = r.parts.map(p => p.type === 'add' ? mark(p.text, '[+', '+]') : p.type === 'del' ? mark(p.text, '[-', '-]') : p.text).join('');
+  const text = [m.title.toUpperCase(), m.generated, '', m.a, m.b, m.mode, '', 'Summary: ' + m.summary, '',
+    'How to read this report:', '  [-text-]  was in Document A and is not in Document B', '  [+text+]  is new in Document B',
+    '', '----------------------------------------', '', body.trim(), ''].join('\n');
+  return new Blob([text], { type: 'text/plain;charset=utf-8' });
+}
+
+async function makeDocx(r) {
+  const { Document, Packer, Paragraph, TextRun, HeadingLevel, ShadingType } = window.docx, m = reportMeta(r);
+  const style = {
+    same: {},
+    add: { color: '14532D', shading: { type: ShadingType.CLEAR, fill: 'DCFCE7', color: 'auto' } },
+    del: { color: '7F1D1D', strike: true, shading: { type: ShadingType.CLEAR, fill: 'FEE2E2', color: 'auto' } }
+  };
+  const info = text => new Paragraph({ spacing: { after: 60 }, children: [new TextRun({ text, color: '6B7280', size: 20 })] });
+  const children = [
+    new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun(m.title)] }),
+    info(m.generated), info(m.a), info(m.b), info(m.mode),
+    new Paragraph({ spacing: { before: 120, after: 120 }, children: [new TextRun({ text: m.summary, bold: true })] }),
+    new Paragraph({ spacing: { after: 360 }, children: [
+      new TextRun({ text: 'Added in Document B', ...style.add }), new TextRun({ text: '   ' }),
+      new TextRun({ text: 'Removed from Document A', ...style.del })] })
+  ];
+  let runs = [];
+  const endParagraph = () => { if (runs.length) children.push(new Paragraph({ spacing: { after: 200, line: 320 }, children: runs })); runs = []; };
+  for (const p of r.parts) {
+    p.text.split('\n\n').forEach((segment, i) => {             // "\n\n" means a new paragraph
+      if (i > 0) endParagraph();
+      for (let k = 0; k < segment.length; k += 12000)          // very long runs are cut into chunks
+        runs.push(new TextRun({ text: segment.slice(k, k + 12000), ...style[p.type] }));
+    });
+  }
+  endParagraph();
+  return Packer.toBlob(new Document({ sections: [{ children }] }));
+}
+
+function makePdf(r) {
+  const { jsPDF } = window.jspdf, pdf = new jsPDF({ unit: 'pt', format: 'a4', compress: true });
+  const M = 52, W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight(), maxX = W - M, lineH = 17;
+  const m = reportMeta(r);
+  // The built-in PDF font only has basic Latin letters, so swap fancy punctuation and mark the rest with "?".
+  const clean = s => s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...').replace(/[^\x09\x0A\x20-\x7E\xA0-\xFF]/g, '?');
+  const colors = { same: { text: [20, 22, 26] }, add: { text: [20, 83, 45], bg: [220, 252, 231] }, del: { text: [127, 29, 29], bg: [254, 226, 226] } };
+  let x = M, y = M;
+  const pageCheck = () => { if (y > H - M) { pdf.addPage(); y = M; } };
+  const newLine = (n = 1) => { x = M; y += lineH * n; pageCheck(); };
+  const draw = (text, type) => {
+    const w = pdf.getTextWidth(text), c = colors[type];
+    if (c.bg) { pdf.setFillColor(...c.bg); pdf.rect(x - 1, y - 9.5, w + 2, 13, 'F'); }
+    pdf.setTextColor(...c.text);
+    if (text.trim()) pdf.text(text, x, y);
+    if (type === 'del' && text.trim()) { pdf.setDrawColor(...c.text); pdf.setLineWidth(0.6); pdf.line(x, y - 3.5, x + w, y - 3.5); }
+    x += w;
+  };
+
+  pdf.setFont('helvetica', 'bold'); pdf.setFontSize(18); pdf.setTextColor(20, 22, 26); pdf.text(m.title, M, y); y += 28;
+  pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10); pdf.setTextColor(107, 114, 128);
+  for (const line of [m.generated, m.a, m.b, m.mode])
+    for (const l of pdf.splitTextToSize(clean(line), maxX - M)) { pageCheck(); pdf.text(l, M, y); y += 15; }
+  y += 8; pdf.setFont('helvetica', 'bold'); pdf.setTextColor(20, 22, 26); pdf.text(m.summary, M, y); y += 24;
+  pdf.setFont('helvetica', 'normal'); draw('Added in Document B', 'add'); x += 14; draw('Removed from Document A', 'del');
+  y += 20; x = M; pdf.setDrawColor(229, 231, 235); pdf.setLineWidth(0.5); pdf.line(M, y, maxX, y); y += 30;
+
+  pdf.setFontSize(11);
+  for (const p of r.parts) {
+    for (const tok of p.text.split(/(\s+)/)) {
+      if (!tok) continue;
+      if (/^\s+$/.test(tok)) {
+        if (tok.includes('\n\n')) newLine(1.8);
+        else if (x > M && x + pdf.getTextWidth(' ') <= maxX) draw(' ', p.type);
+        continue;
+      }
+      let t = clean(tok);
+      while (pdf.getTextWidth(t) > maxX - M) {                 // a word wider than the page: cut it
+        let cut = t.length;
+        while (cut > 1 && pdf.getTextWidth(t.slice(0, cut)) > maxX - M) cut--;
+        if (x > M) newLine();
+        draw(t.slice(0, cut), p.type); t = t.slice(cut); newLine();
+      }
+      if (x > M && x + pdf.getTextWidth(t) > maxX) newLine();  // wrap to the next line
+      draw(t, p.type);
+    }
+  }
+  return pdf.output('blob');
+}
+
+/* ----- the Download dropdown ----- */
+const menu = $('downloadMenu'), menuBtn = $('downloadBtn'), menuList = $('downloadList');
+function setMenu(open) { menuList.hidden = !open; menuBtn.setAttribute('aria-expanded', String(open)); }
+menuBtn.addEventListener('click', () => setMenu(menuList.hidden));
+document.addEventListener('click', e => { if (!menu.contains(e.target)) setMenu(false); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { setMenu(false); menuBtn.focus(); } });
+menuList.addEventListener('click', e => {
+  const item = e.target.closest('[data-format]');
+  if (item) { setMenu(false); download(item.dataset.format); }
+});
+
+async function download(format) {
+  const r = currentReport();
+  if (!r) return;
+  $('note').hidden = true; menuBtn.disabled = true; $('downloadLabel').textContent = 'Preparing…';
+  await new Promise(done => setTimeout(done, 30));             // let the "Preparing…" label appear first
+  try {
+    let blob;
+    if (format === 'pdf') { if (!window.jspdf) throw new Error('The PDF library did not load. Check your connection and refresh.'); blob = makePdf(r); }
+    else if (format === 'docx') { if (!window.docx) throw new Error('The Word library did not load. Check your connection and refresh.'); blob = await makeDocx(r); }
+    else blob = makeTxt(r);
+    saveBlob(blob, fileName(r, format));
+  } catch (err) {
+    $('note').textContent = err.message || 'Could not create the file.'; $('note').hidden = false;
+  } finally {
+    menuBtn.disabled = false; $('downloadLabel').textContent = 'Download';
+  }
+}
+
+/* ===================================================================
+   7. Start over
+   =================================================================== */
+$('resetBtn').addEventListener('click', () => {
+  state.A = newDoc(); state.B = newDoc();
+  for (const s of ['A', 'B']) {
+    $('paste' + s).value = ''; $('pasteInfo' + s).textContent = '0 words';
+    showEmpty(s); setSource(s, 'upload');
+  }
+  state.mode = 'word'; state.filter = 'all';
+  document.querySelectorAll('[data-filter]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.filter === 'all')));
+  documentChanged();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+</script>
+</body>
+</html>
